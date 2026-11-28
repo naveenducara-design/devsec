@@ -1,0 +1,6 @@
+fastapi
+uvicorn
+sqlalchemy
+psycopg[binary]
+pyjwt
+argon2-cffi

@@ -1,0 +1,334 @@
+# Secure Payments API — DevSecOps pipeline
+#
+#  PR & push:  secrets ─┐
+#              sast    ─┤
+#              codeql  ─┤
+#              sca     ─┼─► build+image-scan+SBOM ─► DAST (ZAP) ─┐
+#              test    ─┤                                        │
+#              iac     ─┘                                        │
+#  main only:                     publish (GHCR via GITHUB_TOKEN, cosign sign + attest) ◄┘
+#                                   └─► gitops (bump digest in k8s/overlays/prod) ─► Argo CD syncs kind
+#
+# Hardening of the pipeline itself:
+#  * every third-party action pinned to a full commit SHA (scripts/pin-actions.sh)
+#  * permissions default to none; each job requests only what it needs
+#  * no long-lived credentials: GHCR via ephemeral GITHUB_TOKEN, signing via Sigstore keyless
+#  * untrusted event data never interpolated into shell (passed via env)
+#  * publish runs in the "production" environment (add required reviewers there for 4-eyes)
+
+name: ci
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "k8s/overlays/prod/kustomization.yaml"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  IMAGE_NAME: secure-payments-api
+  PYTHON_VERSION: "3.13"
+  TRIVY_IMAGE: ghcr.io/aquasecurity/trivy:0.76.2
+  TRIVY_DB_REPOSITORY: public.ecr.aws/aquasecurity/trivy-db:2
+
+jobs:
+  # ───────────────────────────── 1. Secrets ─────────────────────────────
+  secrets:
+    name: secret-scan (gitleaks)
+    runs-on: ubuntu-latest
+    permissions: { contents: read }
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with: { egress-policy: audit }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0, persist-credentials: false }
+      - name: gitleaks (full history)
+        run: |
+          docker run --rm -v "$PWD:/repo" -w /repo ghcr.io/gitleaks/gitleaks:v8.30.1 \
+            git --redact --verbose --exit-code 1 --config .gitleaks.toml .
+
+  # ───────────────────────────── 2. SAST ─────────────────────────────
+  sast:
+    name: sast (semgrep)
+    runs-on: ubuntu-latest
+    permissions: { contents: read, security-events: write }
+    container: { image: "semgrep/semgrep:1.187.0" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: semgrep
+        run: |
+          semgrep scan --metrics=off --error \
+            --config p/python --config p/owasp-top-ten --config p/dockerfile --config p/github-actions \
+            --sarif-output=semgrep.sarif
+      - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        if: always()
+        with: { sarif_file: semgrep.sarif, category: semgrep }
+
+  codeql:
+    name: sast (codeql)
+    runs-on: ubuntu-latest
+    permissions: { contents: read, security-events: write, actions: read }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with: { languages: "python,actions", queries: security-extended }
+      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+
+  # ───────────────────────────── 3. SCA ─────────────────────────────
+  sca:
+    name: dependency-scan (pip-audit + trivy fs)
+    runs-on: ubuntu-latest
+    permissions: { contents: read, security-events: write }
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with: { egress-policy: audit }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "${{ env.PYTHON_VERSION }}" }
+      - name: pip-audit (OSV + PyPI advisories)
+        run: |
+          python -m pip install --quiet "pip-audit==2.10.1"
+          pip-audit --strict --require-hashes --disable-pip -r app/requirements.txt
+      - name: trivy fs (vulns, misconfig, secrets, licenses)
+        run: |
+          docker run --rm -v "$PWD:/src" -e TRIVY_DB_REPOSITORY "$TRIVY_IMAGE" fs /src \
+            --scanners vuln,secret,license --severity HIGH,CRITICAL --ignore-unfixed \
+            --license-full --exit-code 1 --skip-dirs /src/app/.venv
+      - name: trivy fs SARIF
+        if: always()
+        run: |
+          docker run --rm -v "$PWD:/src" -e TRIVY_DB_REPOSITORY "$TRIVY_IMAGE" fs /src \
+            --scanners vuln,secret --format sarif --output /src/trivy-fs.sarif --skip-dirs /src/app/.venv
+      - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        if: always()
+        with: { sarif_file: trivy-fs.sarif, category: trivy-fs }
+
+  # ───────────────────────────── 4. Unit + security tests ─────────────────────────────
+  test:
+    name: unit & security tests
+    runs-on: ubuntu-latest
+    permissions: { contents: read }
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with: { egress-policy: audit }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "${{ env.PYTHON_VERSION }}" }
+      - name: install (hash-verified)
+        working-directory: app
+        run: pip install --require-hashes -r requirements.txt -r requirements-dev.txt
+      - name: pytest (coverage gate 85%)
+        working-directory: app
+        env: { PYTHONPATH: src }
+        run: pytest -q --cov=payments --cov-report=term-missing --cov-fail-under=85 tests
+
+  # ───────────────────────────── 5. IaC / config ─────────────────────────────
+  iac:
+    name: iac-scan (checkov, hadolint, kubeconform)
+    runs-on: ubuntu-latest
+    permissions: { contents: read, security-events: write }
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with: { egress-policy: audit }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: render kustomize
+        run: kubectl kustomize k8s/overlays/prod > rendered.yaml
+      - name: kubeconform (schema validation)
+        run: |
+          docker run --rm -v "$PWD:/w" ghcr.io/yannh/kubeconform:v0.8.0 \
+            -strict -summary -kubernetes-version 1.32.0 /w/rendered.yaml
+      - name: hadolint (Dockerfile)
+        run: docker run --rm -i hadolint/hadolint:v2.15.1 hadolint --failure-threshold warning - < app/Dockerfile
+      # NB: never mix -f and -d in one checkov call, because the -f files get silently skipped.
+      - name: checkov (k8s, dockerfile, gh-actions)
+        run: |
+          docker run --rm -v "$PWD:/w" -w /w bridgecrew/checkov:3.4.11 \
+            --config-file security/checkov.yaml \
+            -f rendered.yaml -f app/Dockerfile -f .github/workflows/ci.yml \
+            -o cli -o sarif --output-file-path console,checkov.sarif
+      - name: checkov (optional terraform)
+        run: |
+          docker run --rm -v "$PWD:/w" -w /w bridgecrew/checkov:3.4.11 \
+            --config-file security/checkov.yaml -d infra/aws-ecr-optional/terraform
+      - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        if: always()
+        with: { sarif_file: checkov.sarif, category: checkov }
+
+  # ───────────────────────────── 6. Build, image scan, SBOM ─────────────────────────────
+  build:
+    name: build + image-scan + sbom
+    needs: [secrets, sast, sca, test, iac]
+    runs-on: ubuntu-latest
+    permissions: { contents: read, security-events: write }
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with: { egress-policy: audit }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: app
+          load: true
+          push: false
+          tags: ${{ env.IMAGE_NAME }}:${{ github.sha }}
+          provenance: false
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+      - name: trivy image (gate on fixable HIGH/CRITICAL)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD:/out" \
+            -e TRIVY_DB_REPOSITORY "$TRIVY_IMAGE" image "$IMAGE_NAME:$GITHUB_SHA" \
+            --scanners vuln,secret --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1
+      - name: trivy image reports (SARIF + cosign-vuln predicate)
+        if: always()
+        run: |
+          for fmt in sarif:trivy-image.sarif cosign-vuln:vuln.json; do
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD:/out" \
+              -e TRIVY_DB_REPOSITORY "$TRIVY_IMAGE" image "$IMAGE_NAME:$GITHUB_SHA" \
+              --format "${fmt%%:*}" --output "/out/${fmt#*:}"
+          done
+      - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        if: always()
+        with: { sarif_file: trivy-image.sarif, category: trivy-image }
+      - name: SBOM (CycloneDX via Syft)
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: ${{ env.IMAGE_NAME }}:${{ github.sha }}
+          format: cyclonedx-json
+          output-file: sbom.cdx.json
+          upload-artifact: false
+      - name: export image
+        run: docker save "$IMAGE_NAME:$GITHUB_SHA" | gzip -1 > image.tar.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image
+          path: |
+            image.tar.gz
+            sbom.cdx.json
+            vuln.json
+          retention-days: 3
+
+  # ───────────────────────────── 7. DAST ─────────────────────────────
+  dast:
+    name: dast (OWASP ZAP API scan)
+    needs: [build]
+    runs-on: ubuntu-latest
+    permissions: { contents: read }
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with: { egress-policy: audit }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: image }
+      - name: start app + postgres
+        env: { API_IMAGE: "secure-payments-api:${{ github.sha }}" }
+        run: |
+          gunzip -c image.tar.gz | docker load
+          docker compose -f app/docker-compose.yml up -d --no-build --wait
+          curl -fsS --retry 20 --retry-delay 2 --retry-all-errors http://localhost:8080/readyz
+      - name: ZAP API scan
+        uses: zaproxy/action-api-scan@5158fe4d9d8fcc75ea204db81317cce7f9e5453d # v0.10.0
+        with:
+          target: http://localhost:8080/openapi.json
+          format: openapi
+          rules_file_name: security/zap-rules.tsv
+          cmd_options: "-a"
+          fail_action: true
+          allow_issue_writing: false
+          artifact_name: zap-report
+      - name: logs on failure
+        if: failure()
+        run: docker compose -f app/docker-compose.yml logs
+
+  # ───────────────────────────── 8. Publish (main only) ─────────────────────────────
+  publish:
+    name: publish to GHCR + sign + attest
+    needs: [build, dast, codeql]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+      packages: write # push image + signatures/attestations to GHCR
+      id-token: write # OIDC → Sigstore Fulcio (keyless signing)
+    outputs:
+      image: ${{ steps.push.outputs.image }}
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with: { egress-policy: audit }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: image }
+      - name: login to GHCR (short-lived GITHUB_TOKEN, no stored secrets)
+        env: { TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
+        run: echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: push (immutable tag = git sha)
+        id: push
+        run: |
+          gunzip -c image.tar.gz | docker load
+          ref="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$IMAGE_NAME"   # GHCR requires lowercase
+          docker tag "$IMAGE_NAME:$GITHUB_SHA" "$ref:$GITHUB_SHA"
+          docker push "$ref:$GITHUB_SHA"
+          digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$ref:$GITHUB_SHA" | cut -d@ -f2)
+          echo "image=$ref" >> "$GITHUB_OUTPUT"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "Pushed $ref@$digest" >> "$GITHUB_STEP_SUMMARY"
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: cosign sign + attest (keyless, logged in Rekor)
+        env:
+          IMAGE: ${{ steps.push.outputs.image }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          cosign sign --yes "$IMAGE@$DIGEST"
+          cosign attest --yes --type cyclonedx --predicate sbom.cdx.json "$IMAGE@$DIGEST"
+          cosign attest --yes --type vuln --predicate vuln.json "$IMAGE@$DIGEST"
+      - name: verify what we just signed
+        env:
+          IMAGE: ${{ steps.push.outputs.image }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+          IDENTITY: ${{ github.server_url }}/${{ github.repository }}/.github/workflows/ci.yml@refs/heads/main
+        run: |
+          cosign verify "$IMAGE@$DIGEST" \
+            --certificate-identity "$IDENTITY" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
+          echo "Signature verified ✅" >> "$GITHUB_STEP_SUMMARY"
+
+  # ───────────────────────────── 9. GitOps promotion ─────────────────────────────
+  gitops:
+    name: promote digest (GitOps)
+    needs: [publish]
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with: { egress-policy: audit }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: main }
+      - name: bump image digest in prod overlay
+        env:
+          IMAGE: ${{ needs.publish.outputs.image }}
+          DIGEST: ${{ needs.publish.outputs.digest }}
+        run: |
+          f=k8s/overlays/prod/kustomization.yaml
+          sed -i -E "s|^(\s+newName:).*|\1 $IMAGE|; s|^(\s+digest:).*|\1 $DIGEST|" "$f"
+          git diff --stat
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "deploy: $IMAGE_NAME@$DIGEST" -m "source: $GITHUB_SHA"
+          git push origin HEAD:main

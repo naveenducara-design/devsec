@@ -1,0 +1,37 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: payments
+  namespace: argocd
+spec:
+  description: Secure payments — restricted project (only this repo, only these namespaces/kinds)
+  sourceRepos: ["https://github.com/naveenducara-design/devsec.git"]
+  destinations:
+    - { server: https://kubernetes.default.svc, namespace: payments }
+  clusterResourceWhitelist:
+    - { group: "", kind: Namespace }
+  namespaceResourceWhitelist:
+    - { group: "", kind: Service }
+    - { group: "", kind: ServiceAccount }
+    - { group: apps, kind: Deployment }
+    - { group: apps, kind: StatefulSet }
+    - { group: policy, kind: PodDisruptionBudget }
+    - { group: networking.k8s.io, kind: NetworkPolicy }
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: payments-api
+  namespace: argocd
+spec:
+  project: payments
+  source:
+    repoURL: https://github.com/naveenducara-design/devsec.git
+    targetRevision: main
+    path: k8s/overlays/prod
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: payments
+  syncPolicy:
+    automated: { prune: true, selfHeal: true } # drift is reverted automatically
+    syncOptions: [CreateNamespace=false, ServerSideApply=true]

@@ -1,0 +1,6 @@
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Throwaway local-only credentials used by docker-compose for local runs / CI DAST"
+paths = ['''app/docker-compose\.yml''']

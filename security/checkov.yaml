@@ -1,0 +1,7 @@
+# Checkov config. Every skip must carry a justification — reviewed like code.
+compact: true
+quiet: true
+framework: [kubernetes, terraform, dockerfile, github_actions]
+skip-check:
+  # Terraform: AES256 instead of KMS CMK to stay in free tier
+  - CKV_AWS_136  # ECR KMS encryption

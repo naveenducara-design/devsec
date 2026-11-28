@@ -1,0 +1,21 @@
+# cooldown: wait 7 days before proposing a freshly published version, because malicious
+# releases are usually detected and yanked within days.
+version: 2
+updates:
+  - package-ecosystem: github-actions   # keeps SHA-pinned actions current
+    directory: /
+    schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
+    groups: { actions: { patterns: ["*"] } }
+  - package-ecosystem: pip
+    directory: /app
+    schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
+  - package-ecosystem: docker           # bumps & digest-pins the base image
+    directory: /app
+    schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
+  - package-ecosystem: terraform
+    directory: /infra/aws-ecr-optional/terraform
+    schedule: { interval: monthly }
+    cooldown: { default-days: 7 }

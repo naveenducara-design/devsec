@@ -1,0 +1,29 @@
+# Local run + CI DAST target. Credentials here are throwaway, local-only values
+# (gitleaks allowlists this file). Real secrets live in Kubernetes Secrets.
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: payments
+      POSTGRES_PASSWORD: local-dev-only
+      POSTGRES_DB: payments
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U payments"]
+      interval: 3s
+      retries: 20
+
+  api:
+    image: ${API_IMAGE:-secure-payments-api:local}
+    build: .
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: [/tmp]
+    environment:
+      DATABASE_URL: postgresql+psycopg://payments:local-dev-only@db:5432/payments
+      JWT_SECRET: local-dev-only-0123456789abcdef0123456789
+      APP_ENV: staging
+    ports: ["8080:8080"]
+    depends_on:
+      db:
+        condition: service_healthy

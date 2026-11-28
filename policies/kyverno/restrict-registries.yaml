@@ -1,0 +1,31 @@
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: restrict-image-registries
+  annotations:
+    policies.kyverno.io/title: Only approved registries, app image by digest, no :latest
+    policies.kyverno.io/severity: high
+spec:
+  validationActions: [Deny]
+  matchConstraints:
+    namespaceSelector:
+      matchLabels: { kubernetes.io/metadata.name: payments }
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+  variables:
+    - name: images
+      expression: >-
+        object.spec.containers.map(c, c.image)
+        + (has(object.spec.initContainers) ? object.spec.initContainers.map(c, c.image) : [])
+        + (has(object.spec.ephemeralContainers) ? object.spec.ephemeralContainers.map(c, c.image) : [])
+  validations:
+    - expression: >-
+        variables.images.all(i,
+          i.matches('^ghcr\\.io/naveenducara-design/secure-payments-api@sha256:[a-f0-9]{64}$') ||
+          i.matches('^(docker\\.io/library/)?postgres:17\\.[0-9]+-alpine@sha256:[a-f0-9]{64}$'))
+      message: "Images must be our GHCR package pinned by digest, or official postgres:17.x-alpine pinned by digest."
+    - expression: "variables.images.all(i, !i.endsWith(':latest'))"
+      message: "The ':latest' tag is not allowed."

@@ -1,0 +1,19 @@
+.venv/
+__pycache__/
+*.pyc
+*.db
+.coverage
+*.sarif
+rendered.yaml
+image.tar.gz
+# terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!example.tfvars
+.terraform.lock.hcl.bak
+# local secrets never committed
+.env
+*.pem
+secrets/

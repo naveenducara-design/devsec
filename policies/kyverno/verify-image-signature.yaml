@@ -1,0 +1,49 @@
+# Supply-chain gate at admission time: an image from our GHCR package only runs if it was
+# signed (keyless, Sigstore) by OUR GitHub Actions workflow on main, and carries a signed
+# CycloneDX SBOM attestation. Anything built on a laptop, in a fork or on a branch is rejected.
+apiVersion: policies.kyverno.io/v1
+kind: ImageValidatingPolicy
+metadata:
+  name: verify-image-signature
+  annotations:
+    policies.kyverno.io/title: Verify Cosign keyless signature + SBOM attestation
+    policies.kyverno.io/severity: high
+spec:
+  validationActions: [Deny]
+  failurePolicy: Fail
+  webhookConfiguration:
+    timeoutSeconds: 30
+  matchConstraints:
+    namespaceSelector:
+      matchLabels: { kubernetes.io/metadata.name: payments }
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+  matchImageReferences:
+    - glob: "ghcr.io/naveenducara-design/secure-payments-api*"
+  validationConfigurations:
+    required: true
+    verifyDigest: true
+    mutateDigest: true
+  attestors:
+    - name: github-actions
+      cosign:
+        keyless:
+          identities:
+            - subject: "https://github.com/naveenducara-design/devsec/.github/workflows/ci.yml@refs/heads/main"
+              issuer: "https://token.actions.githubusercontent.com"
+        ctlog:
+          url: https://rekor.sigstore.dev
+  attestations:
+    - name: sbom
+      intoto:
+        type: https://cyclonedx.org/bom
+  validations:
+    - expression: >-
+        images.containers.map(image, verifyImageSignatures(image, [attestors.github_actions])).all(n, n > 0)
+      message: "Image is not signed by naveenducara-design/devsec ci.yml on main"
+    - expression: >-
+        images.containers.map(image, verifyAttestationSignatures(image, attestations.sbom, [attestors.github_actions])).all(n, n > 0)
+      message: "Image has no signed CycloneDX SBOM attestation from our pipeline"
