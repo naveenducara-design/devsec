@@ -17,3 +17,4 @@ image.tar.gz
 .env
 *.pem
 secrets/
+*.local.json
