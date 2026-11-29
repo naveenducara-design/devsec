@@ -161,7 +161,7 @@ jobs:
             --config-file security/checkov.yaml \
             -f rendered.yaml -f rendered-aws.yaml -f app/Dockerfile -f .github/workflows/ci.yml \
             -o cli -o sarif --output-file-path console,checkov.sarif
-      - name: checkov (terraform: k3s on EC2 + optional ECR)
+      - name: checkov (terraform - k3s on EC2 + optional ECR)
         run: |
           docker run --rm -v "$PWD:/w" -w /w bridgecrew/checkov:3.4.11 \
             --config-file security/checkov.yaml -d infra/aws-k3s -d infra/aws-ecr-optional/terraform
