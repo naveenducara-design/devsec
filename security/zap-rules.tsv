@@ -11,3 +11,7 @@
 90020	FAIL	Remote OS Command Injection
 40012	FAIL	Cross Site Scripting (Reflected)
 10023	FAIL	Information Disclosure - Debug Error Messages
+90004	FAIL	Cross-Origin-Resource-Policy header missing (fixed in app; now enforced)
+100000	IGNORE	Client error responses: expected 404/401/422s from ZAP probing and fuzzing
+10111	IGNORE	Authentication request identified: informational, /auth/login is meant to exist
+90005	IGNORE	Sec-Fetch-* headers missing: refers to ZAP's own requests, not server behaviour

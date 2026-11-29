@@ -58,6 +58,7 @@ def test_security_headers(client):
     assert r.headers["X-Content-Type-Options"] == "nosniff"
     assert r.headers["X-Frame-Options"] == "DENY"
     assert "default-src 'none'" in r.headers["Content-Security-Policy"]
+    assert r.headers["Cross-Origin-Resource-Policy"] == "same-origin"
 
 
 def test_happy_path_transfer(client):
