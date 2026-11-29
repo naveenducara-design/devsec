@@ -315,12 +315,17 @@ jobs:
     name: promote digest (GitOps)
     needs: [publish]
     runs-on: ubuntu-latest
-    permissions: { contents: write }
+    # Pushes with a repo-scoped deploy key (env secret, main only). "Deploy keys" is the only
+    # bypass actor on the protect-main ruleset, so humans still need a PR with green checks.
+    environment: gitops
+    permissions: { contents: read }
     steps:
       - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
         with: { egress-policy: audit }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { ref: main }
+        with:
+          ref: main
+          ssh-key: ${{ secrets.GITOPS_DEPLOY_KEY }}
       - name: bump image digest in prod overlay
         env:
           IMAGE: ${{ needs.publish.outputs.image }}
@@ -329,7 +334,7 @@ jobs:
           f=k8s/overlays/prod/kustomization.yaml
           sed -i -E "s|^(\s+newName:).*|\1 $IMAGE|; s|^(\s+digest:).*|\1 $DIGEST|" "$f"
           git diff --stat
-          git config user.name  "github-actions[bot]"
+          git config user.name  "gitops-bot"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -am "deploy: $IMAGE_NAME@$DIGEST" -m "source: $GITHUB_SHA"
           git push origin HEAD:main
