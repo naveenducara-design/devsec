@@ -28,7 +28,7 @@ spec:
     verifyDigest: true
     mutateDigest: true
   attestors:
-    - name: github-actions
+    - name: github_actions # CEL identifier: no hyphens
       cosign:
         keyless:
           identities:
