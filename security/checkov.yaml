@@ -5,3 +5,6 @@ framework: [kubernetes, terraform, dockerfile, github_actions]
 skip-check:
   # Terraform: AES256 instead of KMS CMK to stay in free tier
   - CKV_AWS_136  # ECR KMS encryption
+  # Terraform (k3s on EC2): flow logs need a KMS-encrypted, 1-year-retention CloudWatch group
+  # plus an extra IAM role (ongoing cost) for a single-node lab. Enterprise: enable, ship to SIEM.
+  - CKV2_AWS_11  # VPC flow logs

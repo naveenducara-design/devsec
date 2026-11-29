@@ -1,0 +1,16 @@
+# Platform components (cluster-scoped: CRDs, webhooks, RBAC). Only these sources are trusted.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: platform
+  namespace: argocd
+spec:
+  description: Cluster platform (Kyverno + policies)
+  sourceRepos:
+    - https://kyverno.github.io/kyverno/
+    - https://github.com/naveenducara-design/devsec.git
+  destinations:
+    - { server: https://kubernetes.default.svc, namespace: kyverno }
+    - { server: https://kubernetes.default.svc, namespace: "" }
+  clusterResourceWhitelist:
+    - { group: "*", kind: "*" }

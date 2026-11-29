@@ -1,0 +1,75 @@
+#!/bin/bash
+# First-boot bootstrap for the k3s node. Installs only k3s + Argo CD; everything else
+# (Kyverno, policies, the app) is pulled from git by Argo CD (clusters/aws/).
+# Log: /var/log/k3s-bootstrap.log    (read via: aws ssm send-command ... 'tail /var/log/k3s-bootstrap.log')
+set -euo pipefail
+exec > >(tee -a /var/log/k3s-bootstrap.log) 2>&1
+echo "== bootstrap start $(date -Is)"
+
+K3S_VERSION='${k3s_version}'
+ARGOCD_VERSION='${argocd_version}'
+PUBLIC_IP='${public_ip}'
+GIT_REPO='${git_repo_url}'
+export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+
+# --- kernel settings k3s / kubelet hardening expect
+cat > /etc/sysctl.d/90-k3s.conf <<'SYSCTL'
+vm.panic_on_oom = 0
+vm.overcommit_memory = 1
+kernel.panic = 10
+kernel.panic_on_oops = 1
+fs.inotify.max_user_instances = 512
+fs.inotify.max_user_watches = 524288
+SYSCTL
+sysctl --system >/dev/null
+
+# --- k3s (installer fetched from the pinned release tag; it verifies the binary's sha256)
+curl -sfL -o /tmp/k3s-install.sh "https://raw.githubusercontent.com/k3s-io/k3s/$${K3S_VERSION/+/%2B}/install.sh"
+INSTALL_K3S_VERSION="$K3S_VERSION" \
+INSTALL_K3S_SKIP_SELINUX_RPM=true \
+INSTALL_K3S_EXEC="server --write-kubeconfig-mode 600 --secrets-encryption --protect-kernel-defaults --tls-san $PUBLIC_IP" \
+  sh /tmp/k3s-install.sh
+
+until kubectl get nodes 2>/dev/null | grep -q ' Ready'; do sleep 5; done
+echo "== k3s ready"
+
+# --- Argo CD
+kubectl create namespace argocd --dry-run=client -o yaml | kubectl apply -f -
+kubectl apply -n argocd --server-side --force-conflicts \
+  -f "https://raw.githubusercontent.com/argoproj/argo-cd/$ARGOCD_VERSION/manifests/install.yaml"
+kubectl -n argocd rollout status deploy/argocd-repo-server --timeout=10m
+kubectl -n argocd rollout status deploy/argocd-server --timeout=10m
+echo "== argocd ready"
+
+# --- app namespace + secrets, generated on the node and never leaving it
+kubectl create namespace payments --dry-run=client -o yaml | kubectl apply -f -
+if ! kubectl -n payments get secret postgres >/dev/null 2>&1; then
+  PG_PW=$(openssl rand -hex 24)
+  kubectl -n payments create secret generic postgres \
+    --from-literal=username=payments --from-literal=password="$PG_PW"
+  kubectl -n payments create secret generic payments-api \
+    --from-literal=jwt-secret="$(openssl rand -hex 32)" \
+    --from-literal=database-url="postgresql+psycopg://payments:$PG_PW@postgres:5432/payments"
+  unset PG_PW
+fi
+
+# --- hand over to GitOps: one root app that owns everything in clusters/aws/apps
+cat <<APP | kubectl apply -f -
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: root
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: $GIT_REPO
+    targetRevision: main
+    path: clusters/aws/apps
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argocd
+  syncPolicy:
+    automated: { prune: true, selfHeal: true }
+APP
+echo "== bootstrap done $(date -Is)"
