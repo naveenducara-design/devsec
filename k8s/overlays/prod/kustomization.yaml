@@ -6,4 +6,4 @@ resources:
 images:
   - name: payments-api
     newName: ghcr.io/naveenducara-design/secure-payments-api
-    digest: sha256:151beb9532caa7c8ae85697c4964f97a121f1e5bf5870a8d64dbbb56b523cf5e
+    digest: sha256:ef8b9e38af6dfa86e5e97650f0a361b919c8d02231a7506cb4a30421d472d3ee
