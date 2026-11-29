@@ -78,6 +78,30 @@ Package settings → Change visibility → Public**. (New GHCR packages start pr
 pulls anonymously.) Then the `gitops` job's digest commit → Argo CD syncs → Kyverno verifies the
 signature → pods start.
 
+## Cloud cluster: k3s on AWS EC2 (`infra/aws-k3s/`)
+
+A second, cloud-hosted cluster that Argo CD keeps in sync with **the same repo and the same signed digest** as kind.
+
+| Control | How |
+|---|---|
+| No SSH | no port 22; admin via SSM Run Command (`scripts/aws-kubeconfig.sh`) |
+| Admin-only exposure | SG allows 6443/80/443 from `admin_cidr` only (validated: never 0.0.0.0/0) |
+| Instance hardening | IMDSv2 required, hop limit 1 (pods can't reach instance creds), encrypted gp3, SSM-only role |
+| k8s hardening | k3s `--secrets-encryption`, `--protect-kernel-defaults`, kube-router NetworkPolicies |
+| Platform as GitOps | `clusters/aws/apps`: Kyverno chart → policies → payments, ordered by sync waves |
+| Cost guardrail | AWS Budget ($15/mo default) with email alerts at 50% actual / 100% forecast |
+
+```bash
+# one-time: attach infra/aws-k3s/deployer-iam-policy.json (fill AWS_ACCOUNT_ID) to your IAM user
+# region: ap-southeast-2 (Sydney); us-east-1 is denied by this account's AWS-managed SCP
+cd infra/aws-k3s && cp example.tfvars terraform.tfvars   # set admin_cidr + alert_email
+terraform init && terraform apply                        # ~5 min bootstrap after apply
+../../scripts/aws-kubeconfig.sh && export KUBECONFIG=~/.kube/k3s-aws.yaml
+kubectl get applications -n argocd
+curl -k https://$(terraform output -raw public_ip)/healthz
+terraform destroy                                        # stop all charges
+```
+
 ## Try to break it (prove the controls work)
 ```bash
 # 1. Unsigned image is rejected at admission

@@ -1,0 +1,42 @@
+# Same restricted project as on kind, plus Ingress for the Traefik entry point.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: payments
+  namespace: argocd
+spec:
+  description: "Secure payments - only this repo, only the payments namespace"
+  sourceRepos: ["https://github.com/naveenducara-design/devsec.git"]
+  destinations:
+    - { server: https://kubernetes.default.svc, namespace: payments }
+  clusterResourceWhitelist:
+    - { group: "", kind: Namespace }
+  namespaceResourceWhitelist:
+    - { group: "", kind: Service }
+    - { group: "", kind: ServiceAccount }
+    - { group: apps, kind: Deployment }
+    - { group: apps, kind: StatefulSet }
+    - { group: policy, kind: PodDisruptionBudget }
+    - { group: networking.k8s.io, kind: NetworkPolicy }
+    - { group: networking.k8s.io, kind: Ingress }
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: payments-api
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "2" # only after the signature policy is enforcing
+spec:
+  project: payments
+  source:
+    repoURL: https://github.com/naveenducara-design/devsec.git
+    targetRevision: main
+    path: k8s/overlays/aws
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: payments
+  syncPolicy:
+    automated: { prune: true, selfHeal: true }
+    syncOptions: [ServerSideApply=true]
+    retry: { limit: 10, backoff: { duration: 15s, factor: 2, maxDuration: 3m } }

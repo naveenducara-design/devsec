@@ -145,11 +145,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - name: render kustomize
-        run: kubectl kustomize k8s/overlays/prod > rendered.yaml
+        run: |
+          kubectl kustomize k8s/overlays/prod > rendered.yaml
+          kubectl kustomize k8s/overlays/aws  > rendered-aws.yaml
       - name: kubeconform (schema validation)
         run: |
           docker run --rm -v "$PWD:/w" ghcr.io/yannh/kubeconform:v0.8.0 \
-            -strict -summary -kubernetes-version 1.32.0 /w/rendered.yaml
+            -strict -summary -kubernetes-version 1.32.0 -skip Application,AppProject /w/rendered.yaml /w/rendered-aws.yaml /w/clusters/aws/apps
       - name: hadolint (Dockerfile)
         run: docker run --rm -i hadolint/hadolint:v2.15.1 hadolint --failure-threshold warning - < app/Dockerfile
       # NB: never mix -f and -d in one checkov call, because the -f files get silently skipped.
@@ -157,12 +159,12 @@ jobs:
         run: |
           docker run --rm -v "$PWD:/w" -w /w bridgecrew/checkov:3.4.11 \
             --config-file security/checkov.yaml \
-            -f rendered.yaml -f app/Dockerfile -f .github/workflows/ci.yml \
+            -f rendered.yaml -f rendered-aws.yaml -f app/Dockerfile -f .github/workflows/ci.yml \
             -o cli -o sarif --output-file-path console,checkov.sarif
-      - name: checkov (optional terraform)
+      - name: checkov (terraform - k3s on EC2 + optional ECR)
         run: |
           docker run --rm -v "$PWD:/w" -w /w bridgecrew/checkov:3.4.11 \
-            --config-file security/checkov.yaml -d infra/aws-ecr-optional/terraform
+            --config-file security/checkov.yaml -d infra/aws-k3s -d infra/aws-ecr-optional/terraform
       - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         if: always()
         with: { sarif_file: checkov.sarif, category: checkov }
