@@ -1,6 +1,6 @@
 variable "aws_region" {
   type    = string
-  default = "us-east-1"
+  default = "ap-southeast-2" # us-east-1 is blocked by this account's AWS-managed SCP
 }
 
 variable "instance_type" {

@@ -6,7 +6,7 @@
       "Effect": "Allow",
       "Action": "ec2:*",
       "Resource": "*",
-      "Condition": { "StringEquals": { "aws:RequestedRegion": "us-east-1" } }
+      "Condition": { "StringEquals": { "aws:RequestedRegion": "ap-southeast-2" } }
     },
     {
       "Sid": "ManageOnlyK3sInstanceRole",
@@ -44,7 +44,7 @@
         "ssm:ListCommands", "ssm:DescribeInstanceInformation", "ssm:GetParameter", "ssm:GetParameters"
       ],
       "Resource": "*",
-      "Condition": { "StringEquals": { "aws:RequestedRegion": "us-east-1" } }
+      "Condition": { "StringEquals": { "aws:RequestedRegion": "ap-southeast-2" } }
     },
     {
       "Sid": "CostGuardrail",

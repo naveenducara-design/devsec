@@ -93,6 +93,7 @@ A second, cloud-hosted cluster that Argo CD keeps in sync with **the same repo a
 
 ```bash
 # one-time: attach infra/aws-k3s/deployer-iam-policy.json (fill AWS_ACCOUNT_ID) to your IAM user
+# region: ap-southeast-2 (Sydney); us-east-1 is denied by this account's AWS-managed SCP
 cd infra/aws-k3s && cp example.tfvars terraform.tfvars   # set admin_cidr + alert_email
 terraform init && terraform apply                        # ~5 min bootstrap after apply
 ../../scripts/aws-kubeconfig.sh && export KUBECONFIG=~/.kube/k3s-aws.yaml

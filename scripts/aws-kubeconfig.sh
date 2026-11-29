@@ -4,7 +4,7 @@
 #   ./scripts/aws-kubeconfig.sh && export KUBECONFIG=~/.kube/k3s-aws.yaml
 set -euo pipefail
 cd "$(dirname "$0")/../infra/aws-k3s"
-region=$(terraform output -raw aws_region 2>/dev/null || echo us-east-1)
+region=$(terraform output -raw aws_region 2>/dev/null || echo ap-southeast-2)
 id=$(terraform output -raw instance_id); ip=$(terraform output -raw public_ip)
 cmd=$(aws ssm send-command --region "$region" --instance-ids "$id" --document-name AWS-RunShellScript \
       --parameters 'commands=["cat /etc/rancher/k3s/k3s.yaml"]' --query Command.CommandId --output text)
