@@ -1,5 +1,5 @@
 # Single-node k3s "cloud production" cluster on EC2.
-# Hardening: no SSH (admin via SSM only), API + app reachable only from admin_cidr,
+# Hardening: ZERO inbound ports (no SSH, no public API/app): admin + app access via SSM port forwarding,
 # IMDSv2 required with hop limit 1 (pods cannot steal the instance role), encrypted gp3,
 # egress limited to 80/443, instance role = SSM core only, k3s secrets encryption at rest.
 
@@ -9,7 +9,7 @@ data "aws_ssm_parameter" "al2023" {
 
 # ---------------- network ----------------
 resource "aws_vpc" "k3s" {
-  cidr_block           = "10.42.0.0/16"
+  cidr_block           = "10.20.0.0/16" # must NOT overlap k3s pods (10.42/16) or services (10.43/16)
   enable_dns_support   = true
   enable_dns_hostnames = true
   tags                 = { Name = "k3s-vpc" }
@@ -26,7 +26,7 @@ resource "aws_internet_gateway" "k3s" {
 
 resource "aws_subnet" "public" {
   vpc_id                  = aws_vpc.k3s.id
-  cidr_block              = "10.42.1.0/24"
+  cidr_block              = "10.20.1.0/24"
   map_public_ip_on_launch = false # the EIP is the only public address
   tags                    = { Name = "k3s-public" }
 }
@@ -46,30 +46,11 @@ resource "aws_route_table_association" "public" {
 
 resource "aws_security_group" "k3s" {
   name        = "k3s-node"
-  description = "k3s node: admin-only ingress, web-only egress"
+  description = "k3s node: no inbound at all (access via SSM), web-only egress"
   vpc_id      = aws_vpc.k3s.id
 
-  ingress {
-    description = "k8s API from admin only"
-    from_port   = 6443
-    to_port     = 6443
-    protocol    = "tcp"
-    cidr_blocks = [var.admin_cidr]
-  }
-  ingress {
-    description = "HTTPS (Traefik ingress) from admin only"
-    from_port   = 443
-    to_port     = 443
-    protocol    = "tcp"
-    cidr_blocks = [var.admin_cidr]
-  }
-  ingress {
-    description = "HTTP (Traefik ingress) from admin only"
-    from_port   = 80
-    to_port     = 80
-    protocol    = "tcp"
-    cidr_blocks = [var.admin_cidr]
-  }
+  # Intentionally NO ingress rules. kubectl and the app are reached through
+  # SSM port forwarding (scripts/aws-tunnel.sh): identity-based, logged, IP-independent.
   egress {
     description = "HTTPS out: GHCR, GitHub, Sigstore, SSM, k3s/Argo downloads"
     from_port   = 443

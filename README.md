@@ -84,8 +84,8 @@ A second, cloud-hosted cluster that Argo CD keeps in sync with **the same repo a
 
 | Control | How |
 |---|---|
-| No SSH | no port 22; admin via SSM Run Command (`scripts/aws-kubeconfig.sh`) |
-| Admin-only exposure | SG allows 6443/80/443 from `admin_cidr` only (validated: never 0.0.0.0/0) |
+| Zero inbound ports | security group has **no ingress rules**: no SSH, no public API, no public app |
+| Identity-based access | kubectl + app via **SSM port forwarding** (`scripts/aws-tunnel.sh`): IAM-authenticated, logged, works from any IP (incl. mobile CGNAT) |
 | Instance hardening | IMDSv2 required, hop limit 1 (pods can't reach instance creds), encrypted gp3, SSM-only role |
 | k8s hardening | k3s `--secrets-encryption`, `--protect-kernel-defaults`, kube-router NetworkPolicies |
 | Platform as GitOps | `clusters/aws/apps`: Kyverno chart → policies → payments, ordered by sync waves |
@@ -94,11 +94,13 @@ A second, cloud-hosted cluster that Argo CD keeps in sync with **the same repo a
 ```bash
 # one-time: attach infra/aws-k3s/deployer-iam-policy.json (fill AWS_ACCOUNT_ID) to your IAM user
 # region: ap-southeast-2 (Sydney); us-east-1 is denied by this account's AWS-managed SCP
-cd infra/aws-k3s && cp example.tfvars terraform.tfvars   # set admin_cidr + alert_email
+cd infra/aws-k3s && cp example.tfvars terraform.tfvars   # set alert_email
 terraform init && terraform apply                        # ~5 min bootstrap after apply
-../../scripts/aws-kubeconfig.sh && export KUBECONFIG=~/.kube/k3s-aws.yaml
-kubectl get applications -n argocd
-curl -k https://$(terraform output -raw public_ip)/healthz
+# needs the Session Manager plugin: https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html
+../../scripts/aws-kubeconfig.sh
+../../scripts/aws-tunnel.sh &            # 127.0.0.1:16443 (API), 127.0.0.1:8443 (app)
+export KUBECONFIG=~/.kube/k3s-aws.yaml && kubectl get applications -n argocd
+curl -k https://127.0.0.1:8443/healthz
 terraform destroy                                        # stop all charges
 ```
 
