@@ -22,6 +22,11 @@ resource "aws_default_security_group" "default" {
 
 resource "aws_internet_gateway" "k3s" {
   vpc_id = aws_vpc.k3s.id
+  # Replace (detach + delete) together with the VPC. An in-place move deadlocks: the provider
+  # waits to delete the old VPC while the IGW is still attached to it.
+  lifecycle {
+    replace_triggered_by = [aws_vpc.k3s.id]
+  }
 }
 
 resource "aws_subnet" "public" {
