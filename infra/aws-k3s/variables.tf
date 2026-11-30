@@ -9,15 +9,6 @@ variable "instance_type" {
   description = "Check free-plan eligibility: aws ec2 describe-instance-types --filters Name=free-tier-eligible,Values=true"
 }
 
-variable "admin_cidr" {
-  type        = string
-  description = "Your public IP as x.x.x.x/32. Only this CIDR may reach the k8s API (6443) and the app (80/443)."
-  validation {
-    condition     = can(cidrhost(var.admin_cidr, 0)) && var.admin_cidr != "0.0.0.0/0"
-    error_message = "admin_cidr must be a specific CIDR (e.g. 203.0.113.7/32), never 0.0.0.0/0."
-  }
-}
-
 variable "k3s_version" {
   type    = string
   default = "v1.34.13+k3s1"
