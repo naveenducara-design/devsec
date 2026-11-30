@@ -37,8 +37,26 @@ echo "== k3s ready"
 kubectl create namespace argocd --dry-run=client -o yaml | kubectl apply -f -
 kubectl apply -n argocd --server-side --force-conflicts \
   -f "https://raw.githubusercontent.com/argoproj/argo-cd/$ARGOCD_VERSION/manifests/install.yaml"
+# App-of-apps sync waves only wait for child Applications if Argo CD can assess their health.
+# The built-in check was removed in v1.8; without this, the app deploys BEFORE Kyverno and the
+# first pods skip signature verification.
+cat > /tmp/argocd-app-health.yaml <<'CM'
+data:
+  resource.customizations.health.argoproj.io_Application: |
+    hs = {}
+    hs.status = "Progressing"
+    hs.message = ""
+    if obj.status ~= nil and obj.status.health ~= nil then
+      hs.status = obj.status.health.status
+      if obj.status.health.message ~= nil then hs.message = obj.status.health.message end
+    end
+    return hs
+CM
+kubectl -n argocd patch configmap argocd-cm --type merge --patch-file /tmp/argocd-app-health.yaml
+kubectl -n argocd rollout restart statefulset/argocd-application-controller
 kubectl -n argocd rollout status deploy/argocd-repo-server --timeout=10m
 kubectl -n argocd rollout status deploy/argocd-server --timeout=10m
+kubectl -n argocd rollout status statefulset/argocd-application-controller --timeout=10m
 echo "== argocd ready"
 
 # --- app namespace + secrets, generated on the node and never leaving it
