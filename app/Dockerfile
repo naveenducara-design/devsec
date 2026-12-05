@@ -5,7 +5,7 @@
 #  - runs as an unprivileged numeric UID (works with runAsNonRoot + readOnlyRootFilesystem)
 #  - base image pinned to its multi-arch index digest; Dependabot bumps tag + digest together
 
-FROM python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3 AS build
+FROM python:3.15-slim-bookworm@sha256:498829c717b1e59fc42f0e7865eafe4e04ca0f70a3769d4ae70ba218df54507c AS build
 ENV PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1 PYTHONDONTWRITEBYTECODE=1
 RUN python -m venv /opt/venv
 ENV PATH=/opt/venv/bin:$PATH
@@ -14,7 +14,7 @@ RUN pip install --require-hashes --no-deps -r /tmp/requirements.txt \
  && (pip uninstall -y pip setuptools wheel 2>/dev/null || true)
 COPY src/ /opt/app/
 
-FROM python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3 AS runtime
+FROM python:3.15-slim-bookworm@sha256:498829c717b1e59fc42f0e7865eafe4e04ca0f70a3769d4ae70ba218df54507c AS runtime
 LABEL org.opencontainers.image.title="secure-payments-api" \
       org.opencontainers.image.description="DevSecOps reference payments API" \
       org.opencontainers.image.licenses="MIT"
